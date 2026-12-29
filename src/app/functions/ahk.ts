@@ -17,10 +17,23 @@ const STANDALONE_KEY_NAMES: Record<string, string> = {
 
 const MOUSE_WHEEL_KEYS = new Set(["WheelUp", "WheelDown", "WheelLeft", "WheelRight"]);
 
-function splitCombo(combo: string) {
+export function splitCombo(combo: string) {
   const parts = combo.split("+");
   const key = parts.pop() ?? "";
   return { modifiers: parts, key };
+}
+
+/**
+ * Every key in a combo, in press order, as real AHK key names for a `{Name down}`/`{Name up}`
+ * Send directive — a modifier needs its actual key name ("LControl"), not the app's shorthand
+ * ("Ctrl"), and a one-character key always goes lowercase so `{a down}` doesn't imply holding
+ * Shift the way `{A down}` would.
+ */
+export function comboSegmentsForHold(combo: string): string[] {
+  const { modifiers, key } = splitCombo(combo);
+  return [...modifiers, key].map(
+    (segment) => STANDALONE_KEY_NAMES[segment] ?? (segment.length === 1 ? segment.toLowerCase() : segment)
+  );
 }
 
 export function comboToHotkey(combo: string): string {
@@ -130,6 +143,29 @@ export function extractFunctionName(code: string): string | null {
   return null;
 }
 
+/**
+ * Every top-level function declared in a block of AHK v2 code, e.g. `MyFunc(a, b) {` — used to
+ * offer the user's own already-written functions as call targets for a new step, alongside the
+ * builtins. Only the first declaration of a given name is kept, matching how AHK itself resolves
+ * a duplicate name to whichever definition it sees first.
+ */
+export function extractDeclaredFunctions(code: string): { name: string; params: string[] }[] {
+  const results: { name: string; params: string[] }[] = [];
+  const seen = new Set<string>();
+  const matches = code.matchAll(/^[ \t]*([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{/gm);
+  for (const match of matches) {
+    const name = match[1];
+    if (AHK_RESERVED_WORDS.has(name.toLowerCase()) || seen.has(name)) continue;
+    seen.add(name);
+    const params = match[2]
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    results.push({ name, params });
+  }
+  return results;
+}
+
 /** Formats a single literal value the same way every builtin's own `toAhkCall` does for that param type. */
 export function formatAhkArgLiteral(param: ParamDef, value: string | number | boolean): string {
   if (param.type === "boolean") return value ? "1" : "0";
@@ -233,6 +269,60 @@ export function formatAhkCallArgs(params: ParamDef[], args: ArgValues): string {
       return formatAhkArgLiteral(p, value);
     })
     .join(", ");
+}
+
+export type SingleInstanceMode = "Force" | "Prompt" | "Ignore" | "Off";
+export type SendModeValue = "Input" | "Event" | "Play";
+
+export type ScriptSettings = {
+  singleInstance: SingleInstanceMode;
+  sendMode: SendModeValue;
+};
+
+const SINGLE_INSTANCE_MODES: SingleInstanceMode[] = ["Force", "Prompt", "Ignore", "Off"];
+const SEND_MODE_VALUES: SendModeValue[] = ["Input", "Event", "Play"];
+
+const SINGLE_INSTANCE_LINE_RE = /^#SingleInstance\s+\S+[ \t]*$/m;
+const SEND_MODE_LINE_RE = /^SendMode\s+"[^"]*"[ \t]*$/m;
+
+function matchMode<T extends string>(value: string | undefined, modes: T[], fallback: T): T {
+  return modes.find((mode) => mode.toLowerCase() === value?.toLowerCase()) ?? fallback;
+}
+
+/** Reads the current `#SingleInstance`/`SendMode` directives from a script, defaulting to this app's own template values when a line is missing. */
+export function readScriptSettings(code: string): ScriptSettings {
+  const singleInstanceMatch = /^#SingleInstance\s+(\S+)/m.exec(code);
+  const sendModeMatch = /^SendMode\s+"([^"]*)"/m.exec(code);
+  return {
+    singleInstance: matchMode(singleInstanceMatch?.[1], SINGLE_INSTANCE_MODES, "Force"),
+    sendMode: matchMode(sendModeMatch?.[1], SEND_MODE_VALUES, "Input"),
+  };
+}
+
+/** Inserts a directive line right after the line matching `anchor`, or at the very top if there's no match. */
+function insertDirectiveAfter(code: string, anchor: RegExp, line: string): string {
+  const match = anchor.exec(code);
+  if (!match) return `${line}\n${code}`;
+  const lineEnd = match.index + match[0].length;
+  const newlineIndex = code.indexOf("\n", lineEnd);
+  const insertAt = newlineIndex === -1 ? code.length : newlineIndex + 1;
+  return `${code.slice(0, insertAt)}${line}\n${code.slice(insertAt)}`;
+}
+
+/** Rewrites (or inserts, right after `#Requires`/`#SingleInstance`) the `#SingleInstance`/`SendMode` lines at the top of a script to match the given settings. */
+export function applyScriptSettings(code: string, settings: ScriptSettings): string {
+  const singleInstanceLine = `#SingleInstance ${settings.singleInstance}`;
+  const sendModeLine = `SendMode "${settings.sendMode}"`;
+
+  let next = SINGLE_INSTANCE_LINE_RE.test(code)
+    ? code.replace(SINGLE_INSTANCE_LINE_RE, singleInstanceLine)
+    : insertDirectiveAfter(code, /^#Requires[^\n]*$/m, singleInstanceLine);
+
+  next = SEND_MODE_LINE_RE.test(next)
+    ? next.replace(SEND_MODE_LINE_RE, sendModeLine)
+    : insertDirectiveAfter(next, /^#SingleInstance[^\n]*$/m, sendModeLine);
+
+  return next;
 }
 
 /** Every distinct AHK identifier referenced as a `globalVariable` argument source across a set of steps' args — used to emit `global x, y` declarations. */

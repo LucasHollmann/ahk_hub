@@ -24,5 +24,6 @@ export const meta: FunctionMeta = {
       "    }",
       "}",
     ].join("\n"),
-  toAhkCall: (values) => `${AHK_FUNCTION_NAME}(${quoteAhkString(String(values.titleContains ?? ""))})`,
+  toAhkCall: (values) =>
+    `InStr(WinGetTitle("A"), ${quoteAhkString(String(values.titleContains ?? ""))}) = 0`,
 };

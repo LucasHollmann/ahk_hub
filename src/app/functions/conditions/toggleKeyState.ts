@@ -33,5 +33,5 @@ export const meta: FunctionMeta = {
       "    }",
       "}",
     ].join("\n"),
-  toAhkCall: (values) => `${AHK_FUNCTION_NAME}(${quoteAhkString(String(values.key ?? "CapsLock"))})`,
+  toAhkCall: (values) => `GetKeyState(${quoteAhkString(String(values.key ?? "CapsLock"))}, "T")`,
 };

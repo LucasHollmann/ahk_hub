@@ -14,5 +14,5 @@ export const meta: FunctionMeta = {
   ahkFunctionName: AHK_FUNCTION_NAME,
   toAhkDeclaration: () =>
     [`${AHK_FUNCTION_NAME}(title) {`, "    return WinExist(title) ? true : false", "}"].join("\n"),
-  toAhkCall: (values) => `${AHK_FUNCTION_NAME}(${quoteAhkString(String(values.title ?? ""))})`,
+  toAhkCall: (values) => `WinExist(${quoteAhkString(String(values.title ?? ""))}) ? true : false`,
 };

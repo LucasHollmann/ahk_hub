@@ -1,63 +1,51 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import RemappingsSection from "./sections/RemappingsSection";
-import FunctionsSection from "./sections/FunctionsSection";
-import VariablesSection from "./sections/VariablesSection";
-import type { FunctionEntry, GlobalVariable, Remapping } from "./types";
-import { generateAhkScript } from "../functions/generateAhk";
-import { parseAhkScript } from "../functions/serialize";
+import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import CodeEditor from "./CodeEditor";
+import CreateRemapModal from "./CreateRemapModal";
+import CreateHotIfModal from "./CreateHotIfModal";
+import CreateFunctionModal from "./CreateFunctionModal";
+import CreateFunctionStepModal from "./CreateFunctionStepModal";
+import CreateConditionModal from "./CreateConditionModal";
+import CreateLoopModal from "./CreateLoopModal";
+import CreateVariableModal, { type VariableScope } from "./CreateVariableModal";
+import ScriptSettingsModal from "./ScriptSettingsModal";
+import TopbarMenu from "./TopbarMenu";
+import { AHK_HUB_HEADER } from "../functions/serialize";
+import { applyScriptSettings, readScriptSettings, type ScriptSettings } from "../functions/ahk";
+import { buildQuickRemapSnippet } from "../functions/quickRemap";
+import type { FunctionMeta, ParamValues } from "../functions/types";
+import type { RemappingTrigger } from "./types";
 import { useTranslation, type Locale } from "../i18n/I18nContext";
-
-type Tab = "remappings" | "functions" | "variables";
 
 function basename(filePath: string) {
   return filePath.split(/[\\/]/).pop() ?? filePath;
 }
 
-/** Keeps the first entry of each name — the one every `find` by name already resolves to. */
-function dedupeByName<T extends { name: string }>(entries: T[]): T[] {
-  const seen = new Set<string>();
-  return entries.filter((entry) => (seen.has(entry.name) ? false : (seen.add(entry.name), true)));
-}
+const DEFAULT_SCRIPT = [
+  AHK_HUB_HEADER,
+  "#Requires AutoHotkey v2.0",
+  "#SingleInstance Force",
+  'SendMode "Input"',
+  "",
+  "",
+].join("\n");
 
 export default function Dashboard() {
   const { t, locale, setLocale } = useTranslation();
-  const [activeTab, setActiveTab] = useState<Tab>("remappings");
-  const [functions, setFunctions] = useState<FunctionEntry[]>([]);
-  const [remappings, setRemappings] = useState<Remapping[]>([]);
-  const [variables, setVariables] = useState<GlobalVariable[]>([]);
+  const [code, setCode] = useState(DEFAULT_SCRIPT);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [lastSavedPath, setLastSavedPath] = useState<string | null>(null);
-  const nextIdRef = useRef(1);
-
-  function generateId() {
-    return nextIdRef.current++;
-  }
-
-  /**
-   * Takes over a script that was just loaded. Ids only live in the saved file as an
-   * implementation detail of this session's counter, so every entry is renumbered from a
-   * reset counter: that guarantees no collision with ids handed out afterwards, and it
-   * repairs files written before this existed (where the counter stayed at 1 after a load,
-   * so the next entry reused an id already in the list).
-   *
-   * Functions and variables are also deduplicated by name, since the name is what
-   * remappings and step calls resolve against — a second entry under the same name is
-   * already shadowed by the first everywhere it is looked up.
-   */
-  function adoptLoadedState(parsed: {
-    remappings: Remapping[];
-    functions: FunctionEntry[];
-    variables: GlobalVariable[];
-  }) {
-    nextIdRef.current = 1;
-    return {
-      remappings: parsed.remappings.map((r) => ({ ...r, id: generateId() })),
-      functions: dedupeByName(parsed.functions).map((f) => ({ ...f, id: generateId() })),
-      variables: dedupeByName(parsed.variables).map((v) => ({ ...v, id: generateId() })),
-    };
-  }
+  const [isCreateRemapOpen, setIsCreateRemapOpen] = useState(false);
+  const [isCreateHotIfOpen, setIsCreateHotIfOpen] = useState(false);
+  const [isCreateFunctionOpen, setIsCreateFunctionOpen] = useState(false);
+  const [isCreateStepOpen, setIsCreateStepOpen] = useState(false);
+  const [isCreateConditionOpen, setIsCreateConditionOpen] = useState(false);
+  const [isCreateLoopOpen, setIsCreateLoopOpen] = useState(false);
+  const [variableModalScope, setVariableModalScope] = useState<VariableScope | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const editorRef = useRef<ReactCodeMirrorRef>(null);
 
   function applyTitle(path: string | null) {
     const title = path ? basename(path) : t("dashboard.untitledTitle", "novo script.ahk*");
@@ -74,88 +62,14 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastSavedPath, locale]);
 
-  function addFunction(entry: Omit<FunctionEntry, "id">) {
-    const next = [...functions, { id: generateId(), ...entry }];
-    setFunctions(next);
-    autoSaveAndReload(remappings, next, variables);
-  }
-
-  function updateFunction(id: number, entry: Omit<FunctionEntry, "id">) {
-    const previous = functions.find((f) => f.id === id);
-    const nextFunctions = functions.map((f) => (f.id === id ? { id, ...entry } : f));
-
-    let nextRemappings = remappings;
-    if (previous && previous.name !== entry.name) {
-      nextRemappings = remappings.map((r) =>
-        r.destination.kind === "customFunction" && r.destination.name === previous.name
-          ? { ...r, destination: { ...r.destination, name: entry.name } }
-          : r
-      );
-      setRemappings(nextRemappings);
-    }
-
-    setFunctions(nextFunctions);
-    autoSaveAndReload(nextRemappings, nextFunctions, variables);
-  }
-
-  function removeFunction(id: number) {
-    setFunctions((prev) => prev.filter((f) => f.id !== id));
-  }
-
-  function reorderFunctions(next: FunctionEntry[]) {
-    setFunctions(next);
-    autoSaveAndReload(remappings, next, variables);
-  }
-
-  function addRemapping(remapping: Omit<Remapping, "id">) {
-    const next = [...remappings, { id: generateId(), ...remapping }];
-    setRemappings(next);
-    autoSaveAndReload(next, functions, variables);
-  }
-
-  function updateRemapping(id: number, remapping: Omit<Remapping, "id">) {
-    const next = remappings.map((r) => (r.id === id ? { id, ...remapping } : r));
-    setRemappings(next);
-    autoSaveAndReload(next, functions, variables);
-  }
-
-  function removeRemapping(id: number) {
-    setRemappings((prev) => prev.filter((r) => r.id !== id));
-  }
-
-  function addVariable(variable: Omit<GlobalVariable, "id">) {
-    const next = [...variables, { id: generateId(), ...variable }];
-    setVariables(next);
-    autoSaveAndReload(remappings, functions, next);
-  }
-
-  function updateVariable(id: number, variable: Omit<GlobalVariable, "id">) {
-    const next = variables.map((v) => (v.id === id ? { id, ...variable } : v));
-    setVariables(next);
-    autoSaveAndReload(remappings, functions, next);
-  }
-
-  function removeVariable(id: number) {
-    setVariables((prev) => prev.filter((v) => v.id !== id));
-  }
-
-  /** Used by the Functions tab's "criar variável (global)" step: registers the variable here too, if it isn't already. */
-  function registerGlobalVariable(variable: Omit<GlobalVariable, "id">) {
-    setVariables((prev) =>
-      prev.some((v) => v.name === variable.name) ? prev : [...prev, { id: generateId(), ...variable }]
-    );
-  }
-
   async function saveAndRun(forcePathPrompt: boolean) {
-    const script = generateAhkScript(remappings, functions, variables);
-
     if (!window.desktop?.saveScript || !window.desktop?.runScript) {
       setSaveStatus(t("dashboard.desktopOnlySave", "Salvar só está disponível no aplicativo desktop."));
       return;
     }
 
     const targetPath = forcePathPrompt ? undefined : lastSavedPath ?? undefined;
-    const saveResult = await window.desktop.saveScript(script, targetPath);
+    const saveResult = await window.desktop.saveScript(code, targetPath);
     if (saveResult.status === "canceled") {
       setSaveStatus(null);
       return;
@@ -166,39 +80,6 @@ export default function Dashboard() {
     }
 
     setLastSavedPath(saveResult.path);
-    applyTitle(saveResult.path);
-
-    const runResult = await window.desktop.runScript(saveResult.path);
-    setSaveStatus(
-      runResult.status === "ok"
-        ? t("dashboard.savedAndReloaded", "Script salvo e recarregado em {{path}}", {
-            path: saveResult.path,
-          })
-        : t("dashboard.savedButRunError", "Salvo, mas houve erro ao executar: {{error}}", {
-            error: runResult.error,
-          })
-    );
-  }
-
-  // Only auto-saves when a file is already linked — never prompts a dialog on its own.
-  async function autoSaveAndReload(
-    nextRemappings: Remapping[],
-    nextFunctions: FunctionEntry[],
-    nextVariables: GlobalVariable[]
-  ) {
-    if (!lastSavedPath) return;
-    if (!window.desktop?.saveScript || !window.desktop?.runScript) return;
-
-    const script = generateAhkScript(nextRemappings, nextFunctions, nextVariables);
-    const saveResult = await window.desktop.saveScript(script, lastSavedPath);
-    if (saveResult.status !== "saved") {
-      setSaveStatus(
-        saveResult.status === "error"
-          ? t("dashboard.saveError", "Erro ao salvar: {{error}}", { error: saveResult.error })
-          : null
-      );
-      return;
-    }
     applyTitle(saveResult.path);
 
     const runResult = await window.desktop.runScript(saveResult.path);
@@ -247,20 +128,7 @@ export default function Dashboard() {
       return;
     }
 
-    const parsed = parseAhkScript(result.content);
-    if (!parsed.ok) {
-      setSaveStatus(
-        t("dashboard.outOfSpec", "Arquivo fora do padrão, não é possível carregar: {{error}}.", {
-          error: parsed.error,
-        })
-      );
-      return;
-    }
-
-    const loaded = adoptLoadedState(parsed);
-    setFunctions(loaded.functions);
-    setRemappings(loaded.remappings);
-    setVariables(loaded.variables);
+    setCode(result.content);
     setLastSavedPath(result.path);
     applyTitle(result.path);
     setSaveStatus(t("dashboard.loadedFrom", "Script carregado de {{path}}", { path: result.path }));
@@ -268,6 +136,104 @@ export default function Dashboard() {
 
   function handleLocaleChange(next: Locale) {
     setLocale(next);
+  }
+
+  function handleCreateRemap(
+    from: string,
+    trigger: RemappingTrigger,
+    meta: FunctionMeta,
+    paramValues: ParamValues
+  ) {
+    insertSnippetAtCursor(buildQuickRemapSnippet(code, from, trigger, meta, paramValues));
+    setSaveStatus(t("dashboard.remapCreated", "Remapeamento inserido no código."));
+  }
+
+  /**
+   * Inserts a snippet right after the line the cursor is on, matching that line's
+   * indentation — so a new function or step lands wherever the user is editing, not always
+   * at the end of the file. Falls back to appending at the end if the editor view isn't
+   * mounted yet (shouldn't normally happen, since this is only called from a modal that
+   * requires the editor to already be on screen).
+   */
+  function insertSnippetAtCursor(snippet: string) {
+    const view = editorRef.current?.view;
+    if (!view) {
+      setCode((prev) => `${prev.replace(/\s+$/, "")}\n${snippet}\n`);
+      return;
+    }
+
+    const state = view.state;
+    const line = state.doc.lineAt(state.selection.main.head);
+    const indent = /^[ \t]*/.exec(line.text)?.[0] ?? "";
+    const indentedLines = snippet.split("\n").map((l) => (l ? indent + l : l));
+    const insertText = `\n${indentedLines.join("\n")}`;
+    const insertPos = line.to;
+
+    view.dispatch({
+      changes: { from: insertPos, insert: insertText },
+      selection: { anchor: insertPos + insertText.length },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }
+
+  /**
+   * Appends a snippet at the very end of the document, in its own editor transaction — used
+   * right after `insertSnippetAtCursor` to drop a builtin's function declaration at the top
+   * level, since the cursor itself may be nested inside another function's body.
+   */
+  function appendSnippetAtEnd(snippet: string) {
+    const view = editorRef.current?.view;
+    if (!view) {
+      setCode((prev) => `${prev.replace(/\s+$/, "")}\n\n${snippet}\n`);
+      return;
+    }
+
+    const docText = view.state.doc.toString();
+    const trimmedLength = docText.replace(/\s+$/, "").length;
+    view.dispatch({
+      changes: { from: trimmedLength, to: docText.length, insert: `\n\n${snippet}\n` },
+    });
+  }
+
+  function handleCreateFunction(snippet: string) {
+    insertSnippetAtCursor(snippet);
+    setSaveStatus(t("dashboard.functionCreated", "Função inserida no código."));
+  }
+
+  function handleCreateStep(callExpr: string, declaration?: string) {
+    insertSnippetAtCursor(callExpr);
+    if (declaration) {
+      const docText = editorRef.current?.view?.state.doc.toString() ?? code;
+      const declarationHead = declaration.split("\n")[0];
+      if (!docText.includes(declarationHead)) appendSnippetAtEnd(declaration);
+    }
+    setSaveStatus(t("dashboard.stepCreated", "Passo inserido no código."));
+  }
+
+  function handleCreateVariable(snippet: string) {
+    insertSnippetAtCursor(snippet);
+    setSaveStatus(t("dashboard.variableCreated", "Variável inserida no código."));
+  }
+
+  function handleCreateHotIf(snippet: string) {
+    insertSnippetAtCursor(snippet);
+    setSaveStatus(t("dashboard.hotIfCreated", "#HotIf inserido no código."));
+  }
+
+  function handleCreateCondition(snippet: string) {
+    insertSnippetAtCursor(snippet);
+    setSaveStatus(t("dashboard.conditionCreated", "Condição inserida no código."));
+  }
+
+  function handleCreateLoop(snippet: string) {
+    insertSnippetAtCursor(snippet);
+    setSaveStatus(t("dashboard.loopCreated", "Loop inserido no código."));
+  }
+
+  function handleApplyScriptSettings(settings: ScriptSettings) {
+    setCode((prev) => applyScriptSettings(prev, settings));
+    setSaveStatus(t("dashboard.settingsApplied", "Configurações do script atualizadas."));
   }
 
   return (
@@ -298,6 +264,88 @@ export default function Dashboard() {
           >
             {t("dashboard.load", "Carregar")}
           </button>
+          <button
+            className="button-topbar"
+            onClick={() => setIsSettingsOpen(true)}
+            title={t(
+              "dashboard.settingsTooltip",
+              "Configura #SingleInstance e SendMode no cabeçalho do script"
+            )}
+          >
+            {t("dashboard.settings", "Configurações")}
+          </button>
+          <TopbarMenu
+            label={t("dashboard.menuRemapping", "Remapeamento")}
+            items={[
+              {
+                label: t("dashboard.createRemap", "Criar remapeamento"),
+                title: t(
+                  "dashboard.createRemapTooltip",
+                  "Monta um remapeamento e insere o código correspondente"
+                ),
+                onClick: () => setIsCreateRemapOpen(true),
+              },
+              {
+                label: t("dashboard.createHotIf", "Criar HotIf"),
+                title: t(
+                  "dashboard.createHotIfTooltip",
+                  "Insere um #HotIf no cursor, restringindo os remapeamentos abaixo a uma condição"
+                ),
+                onClick: () => setIsCreateHotIfOpen(true),
+              },
+            ]}
+          />
+          <TopbarMenu
+            label={t("dashboard.menuFunction", "Função")}
+            items={[
+              {
+                label: t("dashboard.createFunction", "Criar função"),
+                title: t("dashboard.createFunctionTooltip", "Insere o cabeçalho de uma nova função no cursor"),
+                onClick: () => setIsCreateFunctionOpen(true),
+              },
+              {
+                label: t("dashboard.createStep", "Criar passo de função"),
+                title: t("dashboard.createStepTooltip", "Insere a chamada de uma função no cursor"),
+                onClick: () => setIsCreateStepOpen(true),
+              },
+              {
+                label: t("dashboard.createCondition", "Criar condição"),
+                title: t("dashboard.createConditionTooltip", "Insere um bloco if com a condição montada no cursor"),
+                onClick: () => setIsCreateConditionOpen(true),
+              },
+              {
+                label: t("dashboard.createLoop", "Criar loop"),
+                title: t(
+                  "dashboard.createLoopTooltip",
+                  "Insere um loop (Loop, While, For, Parse, Files, Read, Reg ou intervalo) no cursor"
+                ),
+                onClick: () => setIsCreateLoopOpen(true),
+              },
+            ]}
+          />
+          <TopbarMenu
+            label={t("dashboard.menuVariable", "Variável")}
+            items={[
+              {
+                label: t("dashboard.createVariableNone", "Criar variável normal"),
+                title: t(
+                  "dashboard.createVariableNoneTooltip",
+                  "Insere uma variável sem palavra-chave de escopo no cursor"
+                ),
+                onClick: () => setVariableModalScope("none"),
+              },
+              {
+                label: t("dashboard.createVariableStatic", "Criar variável estática"),
+                title: t("dashboard.createVariableStaticTooltip", "Insere uma variável static no cursor"),
+                onClick: () => setVariableModalScope("static"),
+              },
+              {
+                label: t("dashboard.createVariableGlobal", "Criar variável global"),
+                title: t("dashboard.createVariableGlobalTooltip", "Insere uma variável global no cursor"),
+                onClick: () => setVariableModalScope("global"),
+              },
+            ]}
+          />
         </div>
         <div className="flex items-center gap-2 min-w-0">
           {saveStatus && (
@@ -328,64 +376,46 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <div className="flex gap-2 p-4 pb-0">
-        <button
-          className={`outline-none focus:outline-none ${
-            activeTab === "remappings" ? "button-main" : "button-secondary"
-          }`}
-          onClick={() => setActiveTab("remappings")}
-        >
-          {t("dashboard.tabRemappings", "Remapeamentos")}
-        </button>
-        <button
-          className={`outline-none focus:outline-none ${
-            activeTab === "functions" ? "button-main" : "button-secondary"
-          }`}
-          onClick={() => setActiveTab("functions")}
-        >
-          {t("dashboard.tabFunctions", "Funções")}
-        </button>
-        <button
-          className={`outline-none focus:outline-none ${
-            activeTab === "variables" ? "button-main" : "button-secondary"
-          }`}
-          onClick={() => setActiveTab("variables")}
-        >
-          {t("dashboard.tabVariables", "Variáveis globais")}
-        </button>
+      <div className="flex-1 min-h-0 p-4">
+        <CodeEditor ref={editorRef} value={code} onChange={setCode} />
       </div>
 
-      <div className="flex-1 min-h-0 p-4">
-        <div className="h-full bg-menu-secondary/40 rounded-lg p-4">
-          {activeTab === "remappings" ? (
-            <RemappingsSection
-              functions={functions}
-              globalVariables={variables}
-              remappings={remappings}
-              onAdd={addRemapping}
-              onUpdate={updateRemapping}
-              onRemove={removeRemapping}
-            />
-          ) : activeTab === "functions" ? (
-            <FunctionsSection
-              functions={functions}
-              onAdd={addFunction}
-              onUpdate={updateFunction}
-              onRemove={removeFunction}
-              onReorder={reorderFunctions}
-              globalVariables={variables}
-              onRegisterGlobalVariable={registerGlobalVariable}
-            />
-          ) : (
-            <VariablesSection
-              variables={variables}
-              onAddVariable={addVariable}
-              onUpdateVariable={updateVariable}
-              onRemoveVariable={removeVariable}
-            />
-          )}
-        </div>
-      </div>
+      {isCreateRemapOpen && (
+        <CreateRemapModal onClose={() => setIsCreateRemapOpen(false)} onCreate={handleCreateRemap} />
+      )}
+      {isCreateHotIfOpen && (
+        <CreateHotIfModal onClose={() => setIsCreateHotIfOpen(false)} onCreate={handleCreateHotIf} />
+      )}
+      {isCreateFunctionOpen && (
+        <CreateFunctionModal onClose={() => setIsCreateFunctionOpen(false)} onCreate={handleCreateFunction} />
+      )}
+      {isCreateStepOpen && (
+        <CreateFunctionStepModal
+          code={code}
+          onClose={() => setIsCreateStepOpen(false)}
+          onCreate={handleCreateStep}
+        />
+      )}
+      {isCreateConditionOpen && (
+        <CreateConditionModal onClose={() => setIsCreateConditionOpen(false)} onCreate={handleCreateCondition} />
+      )}
+      {isCreateLoopOpen && (
+        <CreateLoopModal onClose={() => setIsCreateLoopOpen(false)} onCreate={handleCreateLoop} />
+      )}
+      {variableModalScope && (
+        <CreateVariableModal
+          initialScope={variableModalScope}
+          onClose={() => setVariableModalScope(null)}
+          onCreate={handleCreateVariable}
+        />
+      )}
+      {isSettingsOpen && (
+        <ScriptSettingsModal
+          initial={readScriptSettings(code)}
+          onClose={() => setIsSettingsOpen(false)}
+          onApply={handleApplyScriptSettings}
+        />
+      )}
     </div>
   );
 }

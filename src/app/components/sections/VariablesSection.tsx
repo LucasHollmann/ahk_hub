@@ -17,7 +17,7 @@ type Props = {
   onRemoveVariable: (id: number) => void;
 };
 
-function ArrayValueField({
+export function ArrayValueField({
   items,
   onChange,
 }: {
@@ -83,7 +83,7 @@ function ArrayValueField({
   );
 }
 
-function ValueField({
+export function ValueField({
   type,
   value,
   onChange,

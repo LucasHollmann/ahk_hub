@@ -1,8 +1,20 @@
 import type { FunctionMeta } from "../types";
-import { quoteAhkString, toSystemFunctionName } from "../ahk";
+import { comboSegmentsForHold, comboToSendTarget, quoteAhkString } from "../ahk";
 
 const NAME = "KeyPress";
-const AHK_FUNCTION_NAME = toSystemFunctionName(NAME);
+
+/**
+ * A full tap (press and release) is just AHK's own Send syntax (`^c`, `{Enter}`...). Holding
+ * or releasing only half of it needs the explicit `{Name down}`/`{Name up}` form instead, in
+ * press order for "down" and reverse order for "up" — the modifier releases after the key it
+ * modifies.
+ */
+function buildSendArg(combo: string, action: string): string {
+  if (action !== "down" && action !== "up") return comboToSendTarget(combo);
+  const segments = comboSegmentsForHold(combo);
+  const ordered = action === "down" ? segments : [...segments].reverse();
+  return ordered.map((segment) => `{${segment} ${action}}`).join("");
+}
 
 export const meta: FunctionMeta = {
   id: "keyPress",
@@ -25,33 +37,6 @@ export const meta: FunctionMeta = {
     },
   ],
   usableDirectly: true,
-  /**
-   * Um toque é só "descer tudo e subir tudo", então as três ações saem da mesma montagem:
-   * "down" para na metade, "up" começa na metade. Tratar o modificador como uma tecla
-   * qualquer dispensa os símbolos (`^`, `!`, `+`, `#`) e o caso especial do modificador
-   * sozinho, que existia só porque `Send "^"` sem tecla nenhuma não envia nada.
-   */
-  toAhkDeclaration: () =>
-    [
-      `${AHK_FUNCTION_NAME}(combo, action) {`,
-      '    keys := StrSplit(combo, "+")',
-      '    ; O seletor de teclas grava a letra em maiúscula ("A") e "{A down}" mandaria Shift',
-      "    ; junto, então uma tecla de um caractere só desce sempre em minúscula.",
-      "    for i, k in keys",
-      "        keys[i] := StrLen(k) = 1 ? StrLower(k) : k",
-      '    out := ""',
-      '    if (action != "up")',
-      "        for k in keys",
-      '            out .= "{" . k . " down}"',
-      '    if (action != "down")',
-      "        ; Soltas na ordem inversa: o modificador sai depois da tecla que ele modifica.",
-      "        Loop keys.Length",
-      '            out .= "{" . keys[keys.Length - A_Index + 1] . " up}"',
-      "    Send out",
-      "}",
-    ].join("\n"),
   toAhkCall: (values) =>
-    `${AHK_FUNCTION_NAME}(${quoteAhkString(String(values.combo ?? ""))}, ${quoteAhkString(
-      String(values.action ?? "")
-    )})`,
+    `Send(${quoteAhkString(buildSendArg(String(values.combo ?? ""), String(values.action ?? "")))})`,
 };

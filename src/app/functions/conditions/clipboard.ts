@@ -14,5 +14,5 @@ export const meta: FunctionMeta = {
   ahkFunctionName: AHK_FUNCTION_NAME,
   toAhkDeclaration: () =>
     [`${AHK_FUNCTION_NAME}(text) {`, "    return InStr(A_Clipboard, text) > 0", "}"].join("\n"),
-  toAhkCall: (values) => `${AHK_FUNCTION_NAME}(${quoteAhkString(String(values.text ?? ""))})`,
+  toAhkCall: (values) => `InStr(A_Clipboard, ${quoteAhkString(String(values.text ?? ""))}) > 0`,
 };

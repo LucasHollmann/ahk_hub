@@ -1,8 +1,7 @@
 import type { FunctionMeta } from "../types";
-import { quoteAhkString, toSystemFunctionName } from "../ahk";
+import { quoteAhkString } from "../ahk";
 
 const NAME = "Ativar Janela";
-const AHK_FUNCTION_NAME = toSystemFunctionName(NAME);
 
 export const meta: FunctionMeta = {
   id: "activateWindow",
@@ -19,10 +18,8 @@ export const meta: FunctionMeta = {
     },
   ],
   usableDirectly: true,
-  toAhkDeclaration: () =>
-    `${AHK_FUNCTION_NAME}(title, excludeTitle) {\n    WinActivate title, , excludeTitle\n}`,
   toAhkCall: (values) =>
-    `${AHK_FUNCTION_NAME}(${quoteAhkString(String(values.title ?? ""))}, ${quoteAhkString(
+    `WinActivate(${quoteAhkString(String(values.title ?? ""))}, , ${quoteAhkString(
       String(values.excludeTitle ?? "")
     )})`,
 };

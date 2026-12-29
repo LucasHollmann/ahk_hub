@@ -60,11 +60,16 @@ function parseCombo(combo: string) {
   return { modifiers, key };
 }
 
-/** Inverse of `parseCombo`. Applying both in sequence is idempotent, which is what keeps the echo below from oscillating. */
+/**
+ * Inverse of `parseCombo`. Applying both in sequence is idempotent, which is what keeps the
+ * echo below from oscillating. The key segment is always included, even empty — dropping it
+ * when no key is chosen yet would serialize a modifier-only selection ("Ctrl" checked, no key)
+ * identically to the standalone key tap named "Ctrl", and `parseCombo` would read it back as
+ * the latter, silently discarding the checked modifier.
+ */
 function formatCombo(modifiers: Record<Modifier, boolean>, key: string): string {
   const parts: string[] = MODIFIERS.filter((m) => modifiers[m]);
-  if (key) parts.push(key);
-  return parts.join("+");
+  return [...parts, key].join("+");
 }
 
 type Props = {

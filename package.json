@@ -20,6 +20,12 @@
     "icon": "node scripts/make-icon.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@lezer/highlight": "^1.2.5",
+    "@uiw/react-codemirror": "^4.25.18",
     "get-windows": "^9.3.0",
     "uiohook-napi": "^1.5.5"
   },
